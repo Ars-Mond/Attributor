@@ -108,6 +108,17 @@ h6 { font-size: $fs-h6; font-weight: 500; line-height: 1.4;  }
     }
 }
 
+// Destructive action (e.g. clearing a file's metadata): red, so it is never mistaken for a routine one.
+.btn-danger {
+    @extend .btn;
+    background: transparent;
+    border: 1px solid $required-color;
+    color: $required-color;
+
+    &:hover:not(:disabled)  { background: var(--required-alpha-08); }
+    &:active:not(:disabled) { background: var(--required-alpha-20); }
+}
+
 // ─────────────────────────────────────────────
 // Form
 // ─────────────────────────────────────────────

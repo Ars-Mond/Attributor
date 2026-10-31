@@ -12,7 +12,7 @@
     import {progress} from "$lib/progress.svelte";
     import {openMetadata, storeMetadata, revertToFile, applyMetadataSource} from "$lib/store/metadata";
     import {warn, error} from "@tauri-apps/plugin-log";
-    import type {Metadata, SyncState, StoredMetadata} from "$lib/types";
+    import type {Metadata, ReadResult, SyncState, StoredMetadata} from "$lib/types";
     import type {BatchProgress, ItemStatus} from "$lib/events";
     import {SvelteMap} from "svelte/reactivity";
     import {panelState} from "./filesPanelStore.svelte";
@@ -60,6 +60,14 @@
     let attributeError = $state<string | null>(null);
     let showClearConfirm = $state(false);
     let showRevertConfirm = $state(false);
+    let showWipeConfirm = $state(false);
+    // A Clear in progress: the autosave and store timers and the MCP flush stay idle meanwhile, so no pre-clear value is written back.
+    let wiping = $state(false);
+    // The file save on its way, if any; Clear waits for it before it touches the file.
+    let pendingSave: Promise<string> | null = null;
+    let wipeError = $state<string | null>(null);
+    // Whether the open file itself holds a title, description, keywords or categories; only then can Clear remove anything.
+    let fileHasMetadata = $state(false);
 
     // ── UI preferences (persisted) ─────────────────────────────────────────
 
@@ -84,6 +92,7 @@
     async function handleAttribute() {
         if (!ai.available || !filepath) return;
         attributeError = null;
+        wipeError = null;
         // Blocking overlay with a cancel button — freezes the whole app until the inference finishes
         // or the user cancels (which aborts the backend request).
         const handle = progress.run({
@@ -257,7 +266,7 @@
 
     $effect(() => {
         filename; title; description; keywords; categories; releaseFilename; editorial; matureContent; illustration;
-        if (!autoSave || !isDirtyComputed || hasErrors) return;
+        if (wiping || !autoSave || !isDirtyComputed || hasErrors) return;
         const delay = settings.get<number>('editor.autosave_delay');
         const timer = setTimeout(() => { doSave().catch(() => {}); }, delay);
         return () => clearTimeout(timer);
@@ -269,7 +278,7 @@
     // autosave is on but invalid, doSave bails, so the store must still capture the working edits.
     $effect(() => {
         title; description; keywords; categories; releaseFilename; editorial; matureContent; illustration;
-        if (isBatch || !filepath || snapshot === null || (autoSave && !hasErrors)) return;
+        if (wiping || isBatch || !filepath || snapshot === null || (autoSave && !hasErrors)) return;
         if (!metadataDirty) return;
         const delay = settings.get<number>('editor.autosave_delay');
         const timer = setTimeout(() => { flushStore(); }, delay);
@@ -613,6 +622,8 @@
     export async function loadFile(path: string): Promise<void> {
         loadSeq++;
         refreshAfterLoad = false;
+        fileHasMetadata = false;
+        wipeError = null;
         filepath = path;
         filename = extractStem(path);
         title = '';
@@ -657,6 +668,7 @@
         }
 
         snapshot = captureSnapshot();
+        void checkFileMetadata(path);
         // An MCP change arrived while the store was being read; read it again.
         if (refreshAfterLoad && filepath === path) {
             refreshAfterLoad = false;
@@ -683,6 +695,8 @@
         conflictPath = null;
         batchConflicts = [];
         saveAttempted = false;
+        fileHasMetadata = false;
+        wipeError = null;
     }
 
     /** Revert all fields to the last snapshot. */
@@ -707,6 +721,7 @@
 
     /** Keep the open file's pending edits now instead of after the debounce, since MCP tools read and change the store. With autosave on they go to the file, as the autosave timer would have done; a pending rename leaves that to the timer. */
     export async function flush(): Promise<void> {
+        if (wiping) return;
         if (autoSave && !hasErrors && metadataDirty && !hasPendingRename()) {
             try {
                 await doSave();
@@ -762,6 +777,8 @@
             matureContent: meta.matureContent,
             illustration: meta.illustration
         };
+        // An MCP save may have written the file.
+        void checkFileMetadata(path);
     }
 
     /** Follow a rename made outside the editor (an MCP save); a pending file-name edit stays. */
@@ -772,6 +789,7 @@
         filepath = to;
         snapshot = {...snapshot, filename: stem};
         if (!edited) filename = stem;
+        void checkFileMetadata(to);
     }
 
     /** Reload the batch view when a change made outside the editor (MCP) touched one of its files; unsaved batch edits stay in the form. */
@@ -816,7 +834,14 @@
             illustration,
         };
 
-        const newPath = await invoke<string>('save_metadata', {metadata});
+        const saving = invoke<string>('save_metadata', {metadata});
+        pendingSave = saving;
+        let newPath: string;
+        try {
+            newPath = await saving;
+        } finally {
+            if (pendingSave === saving) pendingSave = null;
+        }
 
         const prevFilepath = filepath;
         filepath = newPath;
@@ -828,14 +853,70 @@
         if (newPath !== prevFilepath) {
             onPathChange?.(newPath);
         }
+        void checkFileMetadata(newPath);
 
         return newPath;
     }
 
+    /** Read whether the file itself holds metadata the editor manages; a read error counts as none. */
+    async function checkFileMetadata(path: string) {
+        try {
+            const m = await invoke<ReadResult>('read_metadata', {path});
+            if (filepath !== path) return;
+            fileHasMetadata = !!(m.title.trim() || m.description.trim() || m.keywords.length > 0 || m.categories.trim());
+        } catch (e) {
+            if (filepath === path) fileHasMetadata = false;
+            warn(`read_metadata failed: ${e}`);
+        }
+    }
+
+    /** Clear: remove the metadata from the file and from the app's store, then show the empty record. A pending file-name edit stays. */
+    async function handleWipe() {
+        const path = filepath;
+        if (!path || wiping) return;
+        let handle: ReturnType<typeof progress.run>;
+        try {
+            // Blocking, like the other single-file writes: no edit, save or MCP switch of the file can start meanwhile.
+            handle = progress.run({label: t('metadata.wipe.progress'), blocking: true});
+        } catch {
+            return;
+        }
+        wipeError = null;
+        saveError = null;
+        attributeError = null;
+        wiping = true;
+        try {
+            await pendingSave?.catch(() => {});
+            await invoke('clear_metadata', {path});
+            if (filepath !== path) return;
+            title = '';
+            description = '';
+            keywordInput = '';
+            keywords = [];
+            categories = '';
+            releaseFilename = '';
+            editorial = false;
+            matureContent = false;
+            illustration = false;
+            syncState = 'synced';
+            conflictPath = null;
+            saveAttempted = false;
+            snapshot = {...captureSnapshot(), filename: extractStem(path)};
+            void checkFileMetadata(path);
+        } catch (e) {
+            if (filepath === path) wipeError = e instanceof Error ? e.message : String(e);
+        } finally {
+            handle.done();
+            wiping = false;
+        }
+    }
+
     async function handleSave() {
+        if (wiping) return;
         saveAttempted = true;
         saveError = null;
         attributeError = null;
+        wipeError = null;
         if (hasErrors) return;
         try {
             await doSave();
@@ -865,6 +946,7 @@
             syncState = 'synced';
             saveError = null;
             attributeError = null;
+            wipeError = null;
             saveAttempted = false;
             snapshot = captureSnapshot();
         } catch (e) {
@@ -924,6 +1006,9 @@
         }
         if (!isBatch && attributeError) {
             return {text: attributeError, dismiss: () => { attributeError = null; }};
+        }
+        if (!isBatch && wipeError) {
+            return {text: `${t('metadata.error.wipeFailed')}: ${wipeError}`, dismiss: () => { wipeError = null; }};
         }
         if (isBatch && !isSaving && (batchFailed > 0 || batchCancelled > 0)) {
             const tail = batchCancelled > 0 ? ` · ${t('metadata.batch.error.cancelled', {n: batchCancelled})}` : '';
@@ -1611,6 +1696,28 @@
         />
     {/if}
 
+    {#if showWipeConfirm}
+        <ConfirmDialog
+            title={t('metadata.dialog.wipe.title')}
+            body={t('metadata.dialog.wipe.body', {name: displayPath.replace(/\\/g, '/').split('/').pop() ?? ''})}
+            icon="warning"
+            buttons={[
+                {label: t('common.cancel'), onClick: () => { showWipeConfirm = false; }},
+                {
+                    label: t('metadata.button.wipe'),
+                    onClick: () => { showWipeConfirm = false; handleWipe(); },
+                    bg: 'var(--required-color)',
+                    color: '#fff',
+                    border: 'var(--required-color)',
+                    hoverBg: 'var(--required-color)',
+                    hoverBorder: 'var(--required-color)',
+                    hoverColor: '#fff',
+                },
+            ]}
+            onClose={() => { showWipeConfirm = false; }}
+        />
+    {/if}
+
     {#if showRevertConfirm}
         <ConfirmDialog
             title={t('metadata.dialog.revert.title')}
@@ -1746,21 +1853,27 @@
                 </label>
                 <div class="footer-actions">
                     <button
+                        class="btn-danger"
+                        onclick={() => { showWipeConfirm = true; }}
+                        disabled={!filepath || !fileHasMetadata || wiping}
+                        title={t('metadata.button.wipe.title')}
+                    >{t('metadata.button.wipe')}</button>
+                    <button
                         class="btn-ghost"
                         onclick={handleAttribute}
-                        disabled={!ai.available || !filepath}
+                        disabled={!ai.available || !filepath || wiping}
                         title={ai.available ? t('ai.attribute.tooltip', {provider: ai.label}) : t('ai.unavailable.tooltip', {provider: ai.label})}
                     >{t('ai.attribute', {provider: ai.label})}</button>
                     <button
                         class="btn-ghost"
                         onclick={() => { showRevertConfirm = true; }}
-                        disabled={!canRevert}
+                        disabled={!canRevert || wiping}
                         title={t('metadata.button.revert.title')}
                     >{t('metadata.button.revert')}</button>
                     <button
                         class="btn-primary save-btn"
                         onclick={handleSave}
-                        disabled={!filepath}
+                        disabled={!filepath || wiping}
                     >{t('metadata.button.saveChanges')}</button>
                 </div>
             {/if}
@@ -2176,7 +2289,7 @@
         input[type="checkbox"] { accent-color: $accent; cursor: pointer; }
     }
 
-    // AI attribute + Save grouped together on the right of the footer.
+    // Clear, AI attribute, Reset and Save grouped together on the right of the footer.
     .footer-actions {
         @include flex(row, flex-end, center);
         gap: 8px;

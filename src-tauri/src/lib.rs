@@ -110,6 +110,42 @@ pub(crate) fn save_metadata_impl(metadata: SaveRequest, state: &store::DbState) 
     Ok(final_path)
 }
 
+/// Clears a photo's metadata: the file is written as Save writes it with every field empty (the title, description, keywords and categories leave its EXIF, IPTC and XMP), checked to hold none of them any more, and only then is the store record, release file name and flags included, reset to match. The file keeps its name.
+///
+/// # Errors
+///
+/// Returns an error when the file cannot be written, still holds metadata afterwards, or the store record cannot be reset.
+pub(crate) fn clear_metadata_impl(path: &str, state: &store::DbState) -> Result<(), String> {
+    let stem = Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+    let empty = SaveRequest {
+        filepath: path.to_string(),
+        filename: stem.to_string(),
+        title: String::new(),
+        description: String::new(),
+        keywords: Vec::new(),
+        categories: String::new(),
+        release_filename: String::new(),
+        editorial: false,
+        mature_content: false,
+        illustration: false,
+    };
+    let written = batch::save_one(empty)?;
+    let left = photo::read_metadata(written.clone())?;
+    if !left.title.is_empty() || !left.description.is_empty() || !left.keywords.is_empty() || !left.category.is_empty() {
+        return Err("the file still holds metadata after clearing".into());
+    }
+    state.replace_synced(&written, &store::StoredMetadata::default())
+}
+
+/// The editor's Clear button: removes the photo's metadata from the file and from the app's store.
+#[tauri::command]
+async fn clear_metadata(path: String, state: tauri::State<'_, store::DbState>) -> Result<(), String> {
+    let db = state.share();
+    tokio::task::spawn_blocking(move || clear_metadata_impl(&path, &db))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// On-demand single-photo generation: produce the requested size(s) and return both cache paths.
 /// Used by the viewer (high) and lazy list previews (low); CPU work runs off the UI thread.
 /// An explicit viewer-open uses this regardless of the folder scope (FR-017).
@@ -266,6 +302,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             read_metadata,
             save_metadata,
+            clear_metadata,
             save_metadata_batch,
             cancel_batch,
             store::open_metadata,
@@ -308,4 +345,53 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clear_removes_the_metadata_from_the_file_and_the_store() {
+        let dir = std::env::temp_dir().join(format!("attributor-clear-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = store::DbState::open(&dir.join("metadata.db"));
+        let images = Path::new(env!("CARGO_MANIFEST_DIR")).join("../test_images");
+        for (source, name) in [
+            ("test_img_exif.jpg", "photo.edit.jpg"),
+            ("1662451436_803a15.png", "stock.png"),
+            ("1662451436_e25f90.webp", "stock.webp"),
+        ] {
+            let path = dir.join(name);
+            std::fs::copy(images.join(source), &path).unwrap();
+            let p = path.to_string_lossy().into_owned();
+            let stem = Path::new(name).file_stem().unwrap().to_string_lossy().into_owned();
+            save_metadata_impl(
+                SaveRequest {
+                    filepath: p.clone(),
+                    filename: stem,
+                    title: "Title".into(),
+                    description: "Description".into(),
+                    keywords: vec!["one".into(), "two".into()],
+                    categories: "Nature".into(),
+                    release_filename: "release.pdf".into(),
+                    editorial: true,
+                    mature_content: false,
+                    illustration: true,
+                },
+                &db,
+            )
+            .unwrap();
+            let written = photo::read_metadata(p.clone()).unwrap();
+            assert_eq!((written.title.as_str(), written.category.as_str()), ("Title", "Nature"), "{name}");
+
+            clear_metadata_impl(&p, &db).unwrap();
+            let cleared = photo::read_metadata(p.clone()).unwrap();
+            assert!(cleared.title.is_empty() && cleared.description.is_empty() && cleared.keywords.is_empty() && cleared.category.is_empty(), "{name}: {cleared:?}");
+            assert_eq!(db.fetch(&p), Some(store::StoredMetadata::default()), "{name}");
+            assert!(path.is_file(), "{name} keeps its name");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
