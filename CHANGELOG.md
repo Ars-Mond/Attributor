@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **Clear** button in the editor (red, left of the attribute button): removes the title, description, keywords and categories from the image file, with its whole XMP block, and deletes the photo's metadata kept in the app, including the release file name and the flags. It is enabled only when the file holds such metadata, and asks for confirmation first.
+
+### Fixed
+- Saving a PNG or WebP photo with every field emptied now removes the metadata from the file; before, the old values stayed in its XMP.
+- Saving metadata into a WebP file that came with XMP in a simple (VP8 or VP8L) container, as stock sites deliver them, now replaces the old values instead of leaving them in place.
+
 ## [1.4.1] - 2026-10-25
 
 ### Added
