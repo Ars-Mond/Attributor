@@ -226,7 +226,7 @@ fn build_xmp_body(m: &Metadata) -> Result<Vec<u8>, quick_xml::Error> {
 // (PNG) or use a non-VP8X WebP container — which the app must still read.
 
 const JPEG_XMP_HEADER: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
-const PNG_XMP_KEYWORD: &[u8] = b"XML:com.adobe.xmp";
+pub(super) const PNG_XMP_KEYWORD: &[u8] = b"XML:com.adobe.xmp";
 // iTXt header size: keyword + \0 + flags(2) + lang\0 + trans\0 = keyword_len + 5
 const PNG_XMP_HEADER_LEN: usize = PNG_XMP_KEYWORD.len() + 5;
 
