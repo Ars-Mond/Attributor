@@ -81,12 +81,16 @@ fn read_metadata(path: String) -> Result<ReadResult, String> {
     })
 }
 
+/// The editor's Save. The file is written off the main thread, so the window stays responsive and can show its loader.
 #[tauri::command]
-fn save_metadata(
+async fn save_metadata(
     metadata: SaveRequest,
     state: tauri::State<'_, store::DbState>,
 ) -> Result<String, String> {
-    save_metadata_impl(metadata, &state)
+    let db = state.share();
+    tokio::task::spawn_blocking(move || save_metadata_impl(metadata, &db))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// The Save button's path, shared with the MCP `save_metadata` tool: write the file (renaming it if the stem changed), then sync the store record. Returns the final path.

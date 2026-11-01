@@ -141,6 +141,7 @@ export const en: Messages = {
     'metadata.dialog.wipe.title': 'Clear the file\'s metadata?',
     'metadata.dialog.wipe.body': 'This clears the metadata of the file {name}. Its title, description, keywords and categories are removed from the image file, and its XMP block is removed entirely, including data other programs wrote there (such as the author or copyright); other EXIF and IPTC tags are kept. The metadata kept in the app for this photo, including the release file name and the flags, is deleted too. This cannot be undone.',
     'metadata.wipe.progress': 'Clearing the metadata...',
+    'metadata.save.progress': 'Saving the file...',
     'metadata.error.wipeFailed': 'Clearing failed',
     'metadata.button.autosave': 'Auto-save',
     'metadata.button.saveBatch': {one: 'Save {n} File', other: 'Save {n} Files'},

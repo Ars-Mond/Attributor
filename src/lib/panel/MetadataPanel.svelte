@@ -63,8 +63,10 @@
     let showWipeConfirm = $state(false);
     // A Clear in progress: the autosave and store timers and the MCP flush stay idle meanwhile, so no pre-clear value is written back.
     let wiping = $state(false);
-    // The file save on its way, if any; Clear waits for it before it touches the file.
+    // The file save on its way, if any; Clear and the next save wait for it before they touch the file.
     let pendingSave: Promise<string> | null = null;
+    // A save the user started (button, shortcut, unsaved-changes dialog) is running under the blocking loader; the autosave and store timers stay idle meanwhile.
+    let saving = $state(false);
     let wipeError = $state<string | null>(null);
     // Whether the open file itself holds a title, description, keywords or categories; only then can Clear remove anything.
     let fileHasMetadata = $state(false);
@@ -266,7 +268,7 @@
 
     $effect(() => {
         filename; title; description; keywords; categories; releaseFilename; editorial; matureContent; illustration;
-        if (wiping || !autoSave || !isDirtyComputed || hasErrors) return;
+        if (wiping || saving || !autoSave || !isDirtyComputed || hasErrors) return;
         const delay = settings.get<number>('editor.autosave_delay');
         const timer = setTimeout(() => { doSave().catch(() => {}); }, delay);
         return () => clearTimeout(timer);
@@ -278,7 +280,7 @@
     // autosave is on but invalid, doSave bails, so the store must still capture the working edits.
     $effect(() => {
         title; description; keywords; categories; releaseFilename; editorial; matureContent; illustration;
-        if (wiping || isBatch || !filepath || snapshot === null || (autoSave && !hasErrors)) return;
+        if (wiping || saving || isBatch || !filepath || snapshot === null || (autoSave && !hasErrors)) return;
         if (!metadataDirty) return;
         const delay = settings.get<number>('editor.autosave_delay');
         const timer = setTimeout(() => { flushStore(); }, delay);
@@ -722,6 +724,9 @@
     /** Keep the open file's pending edits now instead of after the debounce, since MCP tools read and change the store. With autosave on they go to the file, as the autosave timer would have done; a pending rename leaves that to the timer. */
     export async function flush(): Promise<void> {
         if (wiping) return;
+        // An MCP write of this file starts only after the editor's own write is done.
+        await waitForSaves();
+        if (wiping) return;
         if (autoSave && !hasErrors && metadataDirty && !hasPendingRename()) {
             try {
                 await doSave();
@@ -806,7 +811,7 @@
     export async function save(): Promise<string> {
         saveAttempted = true;
         if (hasErrors) throw new Error('Validation failed');
-        return await doSave();
+        return await saveWithLoader();
     }
 
     // ── Internal helpers ───────────────────────────────────────────────────
@@ -817,21 +822,44 @@
         return dot > 0 ? base.slice(0, dot) : base;
     }
 
+    /** Waits until no file save is on its way. It checks again after each one, because the first waiter to resume starts the next save before the others resume, and the backend no longer runs saves one after another. */
+    async function waitForSaves() {
+        while (pendingSave) await pendingSave.catch(() => {});
+    }
+
+    /** The user's Save: a blocking loader covers the app until the file is written. */
+    async function saveWithLoader(): Promise<string> {
+        const handle = progress.active ? null : progress.run({label: t('metadata.save.progress'), blocking: true});
+        saving = true;
+        try {
+            return await doSave();
+        } finally {
+            saving = false;
+            handle?.done();
+        }
+    }
+
     async function doSave(): Promise<string> {
+        await waitForSaves();
+        // A Clear started while this save was queued: the form's old values must not reach the file.
+        if (wiping) throw new Error('cancelled by Clear');
+        const path = filepath;
+        // What is written; edits made while the file is being written stay pending.
+        const sent = captureSnapshot();
         // Only an image extension is dropped from the typed name (other dots belong to it); the unchanged name is sent as it is.
-        const name = filename.trim();
-        const stem = name === extractStem(filepath) ? name : name.replace(/\.(jpe?g|png|webp)$/i, '');
+        const name = sent.filename.trim();
+        const stem = name === extractStem(path) ? name : name.replace(/\.(jpe?g|png|webp)$/i, '');
         const metadata: Metadata = {
-            filepath,
+            filepath: path,
             filename: stem,
-            title,
-            description,
-            keywords,
-            categories,
-            releaseFilename,
-            editorial,
-            matureContent,
-            illustration,
+            title: sent.title,
+            description: sent.description,
+            keywords: sent.keywords,
+            categories: sent.categories,
+            releaseFilename: sent.releaseFilename,
+            editorial: sent.editorial,
+            matureContent: sent.matureContent,
+            illustration: sent.illustration,
         };
 
         const saving = invoke<string>('save_metadata', {metadata});
@@ -843,14 +871,15 @@
             if (pendingSave === saving) pendingSave = null;
         }
 
-        const prevFilepath = filepath;
+        // Another file was opened while this one was being written (an autosave); the form now belongs to it.
+        if (filepath !== path) return newPath;
         filepath = newPath;
-        filename = extractStem(newPath);
+        if (filename === sent.filename) filename = extractStem(newPath);
         // The backend wrote the file and synced the store — reflect that in the status (feature 008).
         syncState = 'synced';
-        snapshot = captureSnapshot();
+        snapshot = {...sent, filename: extractStem(newPath)};
 
-        if (newPath !== prevFilepath) {
+        if (newPath !== path) {
             onPathChange?.(newPath);
         }
         void checkFileMetadata(newPath);
@@ -886,7 +915,7 @@
         attributeError = null;
         wiping = true;
         try {
-            await pendingSave?.catch(() => {});
+            await waitForSaves();
             await invoke('clear_metadata', {path});
             if (filepath !== path) return;
             title = '';
@@ -919,7 +948,7 @@
         wipeError = null;
         if (hasErrors) return;
         try {
-            await doSave();
+            await saveWithLoader();
         } catch (e) {
             saveError = e instanceof Error ? e.message : String(e);
         }
@@ -1873,7 +1902,7 @@
                     <button
                         class="btn-primary save-btn"
                         onclick={handleSave}
-                        disabled={!filepath || wiping}
+                        disabled={!filepath || wiping || saving}
                     >{t('metadata.button.saveChanges')}</button>
                 </div>
             {/if}
