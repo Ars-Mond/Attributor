@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [1.5.0] - 2026-11-01
 
 ### Added
 - **Clear** button in the editor (red, left of the attribute button): removes the title, description, keywords and categories from the image file, with its whole XMP block, and deletes the photo's metadata kept in the app, including the release file name and the flags. It is enabled only when the file holds such metadata, and asks for confirmation first.
