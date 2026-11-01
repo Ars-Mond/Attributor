@@ -161,6 +161,13 @@ export interface Messages {
     'metadata.button.saveChanges': string;
     'metadata.button.revert': string;
     'metadata.button.revert.title': string;
+    'metadata.button.wipe': string;
+    'metadata.button.wipe.title': string;
+    'metadata.dialog.wipe.title': string;
+    'metadata.dialog.wipe.body': string;
+    'metadata.wipe.progress': string;
+    'metadata.save.progress': string;
+    'metadata.error.wipeFailed': string;
     'metadata.button.autosave': string;
     'metadata.button.saveBatch': PluralForms;
     'metadata.button.saveBatch.progress': string;

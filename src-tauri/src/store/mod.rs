@@ -72,6 +72,14 @@ impl DbState {
         }
     }
 
+    /// Replace the record of `path` with `meta`, store-only fields included, marked synced with the file's current fingerprint. Unlike [`DbState::sync_after_save`] it reports failures; without a store there is nothing to replace and it succeeds. Blocking.
+    pub fn replace_synced(&self, path: &str, meta: &StoredMetadata) -> Result<(), String> {
+        match self.handle() {
+            Some(conn) => sync_after_save(&conn, path, path, meta),
+            None => Ok(()),
+        }
+    }
+
     /// Batch save sync (preserves the store-only fields from the existing record). Best-effort.
     pub fn sync_after_save_batch(&self, old_path: &str, new_path: &str, file_meta: &StoredMetadata) {
         let Some(conn) = self.handle() else {
@@ -336,9 +344,8 @@ fn persist_app_only(conn: &Mutex<Connection>, path: &str, meta: &StoredMetadata)
     Ok(SyncState::AppOnly)
 }
 
-/// Reset / revert-to-file: make the record match the file. The Reset button is the ONE operation
-/// that CLEARS the store-only fields (release_filename + flags) — they revert to the file (which has
-/// none). Every other DB update preserves them (see `keep_store_only`).
+/// Reset / revert-to-file: make the record match the file, which has no store-only fields, so they are cleared.
+/// Reset and the Clear button are the operations that clear the store-only fields (release_filename + flags); every other DB update preserves them (see `keep_store_only`).
 fn revert(conn: &Mutex<Connection>, path: &str) -> Result<StoredMetadata, String> {
     let meta = read_file_metadata(path)?;
     let fp = fingerprint::compute(Path::new(path))?;

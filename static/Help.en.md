@@ -53,8 +53,9 @@ Release Filename and the three flags have no place inside the image file — the
 Attributor keeps a local **metadata database** as a working copy of every photo's metadata. It protects your edits (and AI attribution) and lets you reopen a photo instantly without re-reading the file.
 
 - **Editing** a field or running **AI attribution** is saved to the database immediately, **without changing the image file**. The status shows 🟣 **in app**.
-- **Save Changes** writes the metadata into the actual image file; the status becomes 🟢 **open**.
+- **Save Changes** writes the metadata into the actual image file; the status becomes 🟢 **open**. Until the file is written, a progress bar covers the app and the controls are frozen.
 - **Reset** (the button between *Attribute via …* and *Save Changes*) discards the changes kept only in the app and restores this photo's metadata from the file. A confirmation is shown first.
+- **Clear** (the red button left of *Attribute via …*) removes the title, description, keywords and categories from the image file itself and deletes the metadata kept in the app for this photo, including the release file name and the flags. The file's XMP block is removed entirely, including data other programs wrote there; other EXIF and IPTC tags stay. The button is available only when the file holds such metadata, and asks for confirmation first; this cannot be undone.
 - **Auto-save** writes changes into the image file automatically after 1 second of inactivity.
 
 The status indicator in the panel header shows:
