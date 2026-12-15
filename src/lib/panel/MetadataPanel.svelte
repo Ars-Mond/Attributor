@@ -1,6 +1,6 @@
 <script lang="ts">
     import {onMount} from "svelte";
-    import {invoke, Channel} from "@tauri-apps/api/core";
+    import {invoke, Channel, convertFileSrc} from "@tauri-apps/api/core";
     import {writeText, readText} from "@tauri-apps/plugin-clipboard-manager";
     import KeywordSuggestions from "$reusable/KeywordSuggestions.svelte";
     import ConfirmDialog from "$lib/dialog/ConfirmDialog.svelte";
@@ -12,20 +12,26 @@
     import {progress} from "$lib/progress.svelte";
     import {openMetadata, storeMetadata, revertToFile, applyMetadataSource} from "$lib/store/metadata";
     import {warn, error} from "@tauri-apps/plugin-log";
-    import type {Metadata, ReadResult, SyncState, StoredMetadata} from "$lib/types";
+    import type {FileNode, Metadata, ReadResult, SyncState, StoredMetadata} from "$lib/types";
     import type {BatchProgress, ItemStatus} from "$lib/events";
     import {SvelteMap} from "svelte/reactivity";
     import {panelState} from "./filesPanelStore.svelte";
+    import BatchKeywords from "./BatchKeywords.svelte";
+    import {addKeyword as addBatchTag, buildBatchTags, finalKeywords, removeAllKeywords, tagsSignature, uncoveredKeywords, type BatchStripFile, type BatchTag, type RemovedTag} from "./batchKeywords";
+    import {calcDropInsert} from "./calcDropInsert";
 
     // ── Bindable props ─────────────────────────────────────────────────────
 
     let {
         isDirty = $bindable(false),
         onPathChange,
+        onPreview,
         batchPaths = [],
     }: {
         isDirty?: boolean;
         onPathChange?: (newPath: string) => void;
+        /** Shows a file of the batch in the viewer without changing the selection. */
+        onPreview?: (path: string) => void;
         batchPaths?: string[];
     } = $props();
 
@@ -325,9 +331,15 @@
     let batchDescMixed = $state(false);
     let batchCategories = $state('');
     let batchCatMixed = $state(false);
-    let batchKeywordStates = $state<{word: string; state: 'all' | 'some'}[]>([]);
-    let batchOriginalUnion: Set<string> = new Set();
-    let kwFileMap = $state<Map<string, string[]>>(new Map());
+    // Batch keyword form (see batchKeywords.ts). The form covers the files whose metadata loaded when it was built (`batchFormPaths`, in selection order); `batchBase` holds their keywords at that moment and `batchBaseTags` the tags built from them.
+    let batchTags = $state.raw<BatchTag[]>([]);
+    let batchRemoved = $state.raw<RemovedTag[]>([]);
+    let batchMoved = $state.raw<Set<string>>(new Set());
+    let batchBase = $state.raw<Map<string, string[]>>(new Map());
+    let batchBaseTags = $state.raw<BatchTag[]>([]);
+    let batchFormPaths = $state.raw<string[]>([]);
+    let batchSelectedWord = $state<string | null>(null);
+    let batchSelectedFile = $state<string | null>(null);
 
     let applyTitle = $state(false);
     let applyDescription = $state(false);
@@ -368,7 +380,25 @@
     let batchBaseline: string | null = null;
 
     function batchFormState(): string {
-        return JSON.stringify([batchTitle, applyTitle, batchDescription, applyDescription, batchCategories, applyCategories, batchKeywordStates]);
+        return JSON.stringify([batchTitle, applyTitle, batchDescription, applyDescription, batchCategories, applyCategories, tagsSignature(batchTags)]);
+    }
+
+    /** Builds the keyword form from the keywords of the files that loaded, and returns to idle mode with nothing removed or moved. */
+    function buildKeywordForm(paths: string[], results: (StoredMetadata | null)[]) {
+        const base = new Map<string, string[]>();
+        paths.forEach((p, i) => {
+            const r = results[i];
+            if (r) base.set(p, [...r.keywords]);
+        });
+        const formPaths = [...base.keys()];
+        batchBase = base;
+        batchFormPaths = formPaths;
+        batchBaseTags = buildBatchTags(formPaths, base);
+        batchTags = buildBatchTags(formPaths, base);
+        batchRemoved = [];
+        batchMoved = new Set();
+        batchSelectedWord = null;
+        batchSelectedFile = null;
     }
 
     /** Load the batch view. `keepForm` re-reads only the per-file data (what Save batch merges into) and leaves the form, with the user's unsaved batch edits, as it is. */
@@ -396,6 +426,8 @@
         const valid = results.filter((r): r is StoredMetadata => r !== null);
 
         if (valid.length === 0 && !keepForm) {
+            collectFileData(paths, results);
+            buildKeywordForm(paths, results);
             batchLoading = false;
             batchBaseline = batchFormState();
             return;
@@ -425,38 +457,50 @@
         batchCategories = batchCatMixed ? '' : valid[0].categories;
         applyCategories = !batchCatMixed && batchCategories !== '';
 
-        // Keywords: union with per-word state and per-word file list
-        const kwSets = valid.map(r => new Set(r.keywords));
-        const union = new Set(valid.flatMap(r => r.keywords));
-        batchOriginalUnion = union;
-        batchKeywordStates = [...union].map(word => ({
-            word,
-            state: kwSets.every(s => s.has(word)) ? 'all' : 'some',
-        }));
-
         collectFileData(paths, results);
+        buildKeywordForm(paths, results);
         batchBaseline = batchFormState();
         batchLoading = false;
     }
 
-    // Map keyword → basenames of files that contain it, and cache each file's metadata.
+    // Cache each file's latest metadata; Save batch merges the form into it.
     function collectFileData(paths: string[], results: (StoredMetadata | null)[]) {
-        const fileMap = new Map<string, string[]>();
         const metaMap = new Map<string, StoredMetadata>();
         for (let i = 0; i < paths.length; i++) {
             const r = results[i];
-            if (!r) continue;
-            metaMap.set(paths[i], r);
-            const base = paths[i].replace(/\\/g, '/').split('/').pop() ?? paths[i];
-            for (const kw of r.keywords) {
-                const arr = fileMap.get(kw);
-                if (arr) arr.push(base);
-                else fileMap.set(kw, [base]);
-            }
+            if (r) metaMap.set(paths[i], r);
         }
-        kwFileMap = fileMap;
         batchFileMeta = metaMap;
     }
+
+    // Path → tree node and its depth among the open folder's entries (0 = directly in the folder), for picking thumbnails.
+    const treeIndex = $derived.by(() => {
+        const index = new Map<string, {node: FileNode; depth: number}>();
+        const walk = (nodes: FileNode[], depth: number) => {
+            for (const node of nodes) {
+                if (node.is_dir) walk(node.children, depth + 1);
+                else index.set(node.path, {node, depth});
+            }
+        };
+        const tree = panelState.fileTree;
+        if (tree) walk(tree.children, 0);
+        return index;
+    });
+
+    const cacheSmallThumbs = $derived(settings.subscribe<boolean>('cache.smallThumbnails')());
+    const nestedFolders = $derived(settings.subscribe<boolean>('general.nestedFolders')());
+
+    // The strip of the batch keyword field. The thumbnail follows the file tree's rule: the cached small thumbnail once ready, a placeholder until then, and the original file when small thumbnails are off or the file is outside the cache scope (nested folders are in scope only with "Read nested folders" on).
+    const batchStripFiles = $derived.by((): BatchStripFile[] => batchFormPaths.map(path => {
+        const hit = treeIndex.get(path);
+        let thumb: string | null;
+        if (cacheSmallThumbs && hit && (nestedFolders || hit.depth === 0)) {
+            thumb = hit.node.thumb_low && panelState.readyThumbs.has(path) ? convertFileSrc(hit.node.thumb_low) : null;
+        } else {
+            thumb = convertFileSrc(path);
+        }
+        return {path, name: baseName(path), thumb};
+    }));
 
     $effect(() => {
         const paths = batchPaths;
@@ -472,24 +516,31 @@
 
     // ── Batch keyword helpers ──────────────────────────────────────────────
 
+    /** Adds a typed or picked keyword: to the selected file in file mode, otherwise to every file of the form (a keyword some files have becomes common). */
     function addBatchKeyword(word: string) {
         const trimmed = word.trim().toLowerCase();
-        if (!trimmed || batchKeywordStates.some(s => s.word === trimmed)) return;
-        batchKeywordStates = [...batchKeywordStates, {word: trimmed, state: 'all'}];
+        if (!trimmed) return;
+        const target = batchSelectedFile !== null ? [batchSelectedFile] : batchFormPaths;
+        const next = addBatchTag({tags: batchTags, removed: batchRemoved}, trimmed, target);
+        batchTags = next.tags;
+        batchRemoved = next.removed;
     }
 
-    function promoteBatchKeyword(word: string) {
-        batchKeywordStates = batchKeywordStates.map(s =>
-            s.word === word ? {word, state: 'all'} : s
-        );
-    }
-
-    function removeBatchKeyword(word: string) {
-        batchKeywordStates = batchKeywordStates.filter(s => s.word !== word);
-    }
+    // Keywords Copy takes and the presets popup marks: the selected file's in file mode, the common ones otherwise.
+    const batchScopeWords = $derived.by(() => {
+        const file = batchSelectedFile;
+        const scoped = file !== null
+            ? batchTags.filter(tag => tag.files.has(file))
+            : batchTags.filter(tag => tag.files.size === batchFormPaths.length);
+        return scoped.map(tag => tag.word);
+    });
 
     function handleBatchKeywordKeydown(e: KeyboardEvent) {
-        if (suggestionsComp?.handleKeydown(e)) return;
+        if (suggestionsComp?.handleKeydown(e)) {
+            // Escape closed the suggestions; it must not also leave the keyword field's mode.
+            if (e.key === 'Escape') e.stopPropagation();
+            return;
+        }
         if (e.key === 'Enter') {
             e.preventDefault();
             addBatchKeyword(batchKeywordInput);
@@ -506,9 +557,9 @@
     }
 
     async function copyBatchKeywords() {
-        const common = batchKeywordStates.filter(s => s.state === 'all').map(s => s.word);
-        if (!common.length) return;
-        await writeText(common.join(', ') + ', ');
+        const words = batchScopeWords;
+        if (!words.length) return;
+        await writeText(words.join(', ') + ', ');
     }
 
     async function pasteBatchKeywords() {
@@ -525,18 +576,6 @@
         } else {
             addKeyword(word);
         }
-    }
-
-    // Compute the new keyword list for a file during batch save
-    function computeNewKeywords(fileKeywords: string[]): string[] {
-        const currentWords = new Set(batchKeywordStates.map(s => s.word));
-        const allWords = batchKeywordStates.filter(s => s.state === 'all').map(s => s.word);
-        // Keywords that were in the original union but removed by user
-        const removedWords = new Set([...batchOriginalUnion].filter(w => !currentWords.has(w)));
-
-        const kept = fileKeywords.filter(k => !removedWords.has(k));
-        const toAdd = allWords.filter(k => !kept.includes(k));
-        return [...kept, ...toAdd];
     }
 
     async function handleBatchSave() {
@@ -563,14 +602,19 @@
         });
 
         // Resolve each file's final metadata from data already loaded for the batch (no re-read).
+        const total = batchFormPaths.length;
         const items: Metadata[] = paths.map(path => {
             const cur = batchFileMeta.get(path);
+            // The strip and the per-file edits cover only the files that loaded when the form was built; a file that loaded later keeps its own keywords.
+            const keywords = batchBase.has(path)
+                ? finalKeywords(path, cur?.keywords, batchBase.get(path), batchTags, batchMoved, total)
+                : uncoveredKeywords(cur?.keywords, batchTags, batchRemoved, total);
             return {
                 filepath: path,
                 filename: extractStem(path),
                 title: applyTitle ? batchTitle : (cur?.title ?? ''),
                 description: applyDescription ? batchDescription : (cur?.description ?? ''),
-                keywords: computeNewKeywords(cur?.keywords ?? []),
+                keywords,
                 categories: applyCategories ? batchCategories : (cur?.categories ?? ''),
                 releaseFilename: cur?.releaseFilename ?? '',
                 // Attribution flags are single-mode only; batch save does not edit them (US3 will carry
@@ -815,6 +859,10 @@
     }
 
     // ── Internal helpers ───────────────────────────────────────────────────
+
+    function baseName(path: string): string {
+        return path.replace(/\\/g, '/').split('/').pop() ?? path;
+    }
 
     function extractStem(path: string): string {
         const base = path.replace(/\\/g, '/').split('/').pop() ?? '';
@@ -1127,88 +1175,14 @@
 
     function clearKeywords() {
         if (isBatch) {
-            batchKeywordStates = [];
+            const next = removeAllKeywords({tags: batchTags, removed: batchRemoved});
+            batchTags = next.tags;
+            batchRemoved = next.removed;
+            batchSelectedWord = null;
         } else {
             keywords = [];
         }
         showClearConfirm = false;
-    }
-
-    // ── Batch keyword drag & drop ──────────────────────────────────────────
-
-    let batchDragFromIndex = $state<number | null>(null);
-    let batchDropInsert = $state<number | null>(null);
-    let batchGhostWidth = $state(0);
-    let batchChipsEl = $state<HTMLElement | undefined>(undefined);
-    let batchFrozenRects: DOMRect[] = [];
-
-    const batchDragDisplay = $derived.by((): ({word: string; state: 'all' | 'some'} | null)[] => {
-        if (batchDragFromIndex === null || batchDropInsert === null) return batchKeywordStates;
-        const arr: ({word: string; state: 'all' | 'some'} | null)[] = batchKeywordStates.filter((_, i) => i !== batchDragFromIndex);
-        arr.splice(Math.min(batchDropInsert, arr.length), 0, null);
-        return arr;
-    });
-
-    function startBatchChipDrag(e: PointerEvent, kwIndex: number) {
-        if ((e.target as HTMLElement).closest('.chip-remove') || (e.target as HTMLElement).closest('.chip-promote')) return;
-        if (batchDragFromIndex !== null || batchKeywordStates.length < 2) return;
-        e.preventDefault();
-
-        const chipEl = e.currentTarget as HTMLElement;
-        const rect = chipEl.getBoundingClientRect();
-        const ox = e.clientX - rect.left;
-        const oy = e.clientY - rect.top;
-        batchGhostWidth = rect.width;
-
-        if (batchChipsEl) {
-            batchFrozenRects = [...batchChipsEl.querySelectorAll<HTMLElement>('.chip')]
-                .filter((_, i) => i !== kwIndex)
-                .map(c => c.getBoundingClientRect());
-        }
-
-        const ghost = chipEl.cloneNode(true) as HTMLElement;
-        Object.assign(ghost.style, {
-            position: 'fixed',
-            left: `${rect.left}px`,
-            top: `${rect.top}px`,
-            width: `${rect.width}px`,
-            margin: '0',
-            pointerEvents: 'none',
-            zIndex: '9999',
-            cursor: 'grabbing',
-            boxShadow: '0 4px 16px rgba(0,0,0,0.55)',
-            opacity: '0.9',
-        });
-        document.body.appendChild(ghost);
-
-        batchDragFromIndex = kwIndex;
-        batchDropInsert = kwIndex;
-
-        const onMove = (ev: PointerEvent) => {
-            ghost.style.left = `${ev.clientX - ox}px`;
-            ghost.style.top = `${ev.clientY - oy}px`;
-            const next = calcDropInsert(ev.clientX, ev.clientY, batchFrozenRects);
-            if (next !== batchDropInsert) batchDropInsert = next;
-        };
-
-        const onUp = () => {
-            ghost.remove();
-            if (batchDropInsert !== null && batchDragFromIndex !== null && batchDropInsert !== batchDragFromIndex) {
-                const arr = [...batchKeywordStates];
-                const [moved] = arr.splice(batchDragFromIndex, 1);
-                arr.splice(batchDropInsert, 0, moved);
-                batchKeywordStates = arr;
-            }
-            batchDragFromIndex = null;
-            batchDropInsert = null;
-            batchGhostWidth = 0;
-            batchFrozenRects = [];
-            document.removeEventListener('pointermove', onMove);
-            document.removeEventListener('pointerup', onUp);
-        };
-
-        document.addEventListener('pointermove', onMove);
-        document.addEventListener('pointerup', onUp);
     }
 
     // ── Keyword drag & drop (pointer-based, ghost + placeholder) ──────────
@@ -1289,35 +1263,6 @@
         document.addEventListener('pointermove', onMove);
         document.addEventListener('pointerup', onUp);
     }
-
-    function calcDropInsert(x: number, y: number, rects: DOMRect[]): number {
-        if (!rects.length) return 0;
-        const chipH = rects[0].height;
-
-        const rows: {top: number; bottom: number; indices: number[]}[] = [];
-        for (let i = 0; i < rects.length; i++) {
-            const r = rects[i];
-            const row = rows.find(row => Math.abs(row.top - r.top) < chipH * 0.5);
-            if (row) {
-                row.indices.push(i);
-                row.bottom = Math.max(row.bottom, r.bottom);
-            } else {
-                rows.push({top: r.top, bottom: r.bottom, indices: [i]});
-            }
-        }
-        rows.sort((a, b) => a.top - b.top);
-
-        let targetRow = rows[rows.length - 1];
-        for (let r = 0; r < rows.length - 1; r++) {
-            const midY = (rows[r].bottom + rows[r + 1].top) / 2;
-            if (y <= midY) { targetRow = rows[r]; break; }
-        }
-
-        for (const i of targetRow.indices) {
-            if (x < rects[i].left + rects[i].width / 2) return i;
-        }
-        return targetRow.indices[targetRow.indices.length - 1] + 1;
-    }
 </script>
 
 <svelte:window onkeydown={(e) => { if (showStockKeywords && e.key === 'Escape') { e.stopPropagation(); showStockKeywords = false; } }} />
@@ -1396,107 +1341,81 @@
                 </div>
 
                 <!-- Keywords (batch) -->
-                <div class="field">
-                    <span class="field-label">{t('metadata.field.keywords')} <span class="hint">— {t('metadata.field.keywords.hint')}</span></span>
-                    <div class="kw-input-row">
-                        <input
-                            bind:this={batchKwInputEl}
-                            class="input"
-                            type="text"
-                            placeholder={t('metadata.field.keywords.batch.placeholder')}
-                            bind:value={batchKeywordInput}
-                            onkeydown={handleBatchKeywordKeydown}
-                            oninput={handleBatchKeywordInput}
-                            onblur={() => suggestionsComp?.handleBlur()}
-                        />
-                        <button
-                            class="kw-stock-btn"
-                            onclick={() => { showStockKeywords = true; }}
-                            title={t('metadata.keywords.optionalSection')}
-                            aria-label={t('metadata.keywords.optionalSection')}
-                        >
-                            <svg viewBox="0 0 16 16" fill="currentColor">
-                                <path d="M2 2a1 1 0 0 1 1-1h4.586a1 1 0 0 1 .707.293l7 7a1 1 0 0 1 0 1.414l-4.586 4.586a1 1 0 0 1-1.414 0l-7-7A1 1 0 0 1 2 6.586V2zm3.5 4a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z"/>
-                            </svg>
-                        </button>
-                    </div>
-                    <div class="keyword-actions">
-                        <button
-                            class="kw-action-btn"
-                            onclick={copyBatchKeywords}
-                            disabled={batchKeywordStates.filter(s => s.state === 'all').length === 0}
-                            title={t('metadata.button.copy.batch.title')}
-                        >
-                            <svg viewBox="0 0 16 16" fill="currentColor">
-                                <path d="M4 2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V2zm2-1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1H6z"/>
-                                <path d="M2 5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-1h-1v1H2V6h1V5H2z"/>
-                            </svg>
-                            {t('metadata.button.copy')}
-                        </button>
-                        <button
-                            class="kw-action-btn"
-                            onclick={pasteBatchKeywords}
-                            title={t('metadata.button.paste.title')}
-                        >
-                            <svg viewBox="0 0 16 16" fill="currentColor">
-                                <path d="M4 1.5H3a2 2 0 0 0-2 2V14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V3.5a2 2 0 0 0-2-2h-1v1h1a1 1 0 0 1 1 1V14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3.5a1 1 0 0 1 1-1h1v-1z"/>
-                                <path d="M9.5 1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-3a.5.5 0 0 1-.5-.5v-1a.5.5 0 0 1 .5-.5h3zm-3-1A1.5 1.5 0 0 0 5 1.5v1A1.5 1.5 0 0 0 6.5 4h3A1.5 1.5 0 0 0 11 2.5v-1A1.5 1.5 0 0 0 9.5 0h-3z"/>
-                            </svg>
-                            {t('metadata.button.paste')}
-                        </button>
-                        <button
-                            class="kw-action-btn kw-action-btn--danger"
-                            onclick={() => { showClearConfirm = true; }}
-                            disabled={batchKeywordStates.length === 0}
-                            title={t('metadata.button.clear.title')}
-                        >
-                            <svg viewBox="0 0 16 16" fill="currentColor">
-                                <path d="M5.5 5.5A.5.5 0 0 1 6 6v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5zm2.5 0a.5.5 0 0 1 .5.5v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5zm3 .5a.5.5 0 0 0-1 0v6a.5.5 0 0 0 1 0V6z"/>
-                                <path fill-rule="evenodd" d="M14.5 3a1 1 0 0 1-1 1H13v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4h-.5a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1H6a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1h3.5a1 1 0 0 1 1 1v1zM4.118 4 4 4.059V13a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V4.059L11.882 4H4.118zM2.5 3V2h11v1h-11z"/>
-                            </svg>
-                            {t('metadata.button.clear')}
-                        </button>
-                        <span class="kw-count">{batchKeywordStates.length}</span>
-                    </div>
-                    {#if batchKeywordStates.length > 0}
-                        <div
-                            class="keyword-chips"
-                            class:keyword-chips--dragging={batchDragFromIndex !== null}
-                            bind:this={batchChipsEl}
-                        >
-                            {#each batchDragDisplay as item, i (item === null ? `__placeholder__${i}` : `${i}:${item.word}`)}
-                                {#if item === null}
-                                    <span
-                                        class="chip chip--placeholder"
-                                        style="width:{batchGhostWidth}px"
-                                    ></span>
-                                {:else}
-                                    <span
-                                        class="chip"
-                                        class:chip--some={item.state === 'some'}
-                                        onpointerdown={(e) => startBatchChipDrag(e, batchKeywordStates.findIndex(s => s.word === item.word))}
-                                        role="listitem"
-                                        title={(kwFileMap.get(item.word) ?? []).join('\n')}
-                                    >
-                                        {#if item.state === 'some'}
-                                            <button
-                                                class="chip-promote"
-                                                onclick={() => promoteBatchKeyword(item.word)}
-                                                title={t('metadata.chip.promoteToAll')}
-                                            ></button>
-                                        {/if}
-                                        {item.word}
-                                        <button
-                                            class="chip-remove"
-                                            onclick={() => removeBatchKeyword(item.word)}
-                                            aria-label="{t('metadata.chip.removeKeyword')} {item.word}"
-                                        >×</button>
-                                    </span>
-                                {/if}
-                            {/each}
+                <BatchKeywords
+                    files={batchStripFiles}
+                    bind:tags={batchTags}
+                    bind:removed={batchRemoved}
+                    bind:moved={batchMoved}
+                    bind:selectedWord={batchSelectedWord}
+                    bind:selectedFile={batchSelectedFile}
+                    baseTags={batchBaseTags}
+                    {onPreview}
+                >
+                    {#snippet controls()}
+                        <div class="kw-input-row">
+                            <input
+                                bind:this={batchKwInputEl}
+                                class="input"
+                                type="text"
+                                placeholder={batchSelectedFile !== null
+                                    ? t('metadata.field.keywords.batch.filePlaceholder', {name: baseName(batchSelectedFile)})
+                                    : t('metadata.field.keywords.batch.placeholder')}
+                                bind:value={batchKeywordInput}
+                                onkeydown={handleBatchKeywordKeydown}
+                                oninput={handleBatchKeywordInput}
+                                onblur={() => suggestionsComp?.handleBlur()}
+                            />
+                            <button
+                                class="kw-stock-btn"
+                                onclick={() => { showStockKeywords = true; }}
+                                title={t('metadata.keywords.optionalSection')}
+                                aria-label={t('metadata.keywords.optionalSection')}
+                            >
+                                <svg viewBox="0 0 16 16" fill="currentColor">
+                                    <path d="M2 2a1 1 0 0 1 1-1h4.586a1 1 0 0 1 .707.293l7 7a1 1 0 0 1 0 1.414l-4.586 4.586a1 1 0 0 1-1.414 0l-7-7A1 1 0 0 1 2 6.586V2zm3.5 4a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z"/>
+                                </svg>
+                            </button>
                         </div>
-                    {/if}
-                </div>
+                        <div class="keyword-actions">
+                            <button
+                                class="kw-action-btn"
+                                onclick={copyBatchKeywords}
+                                disabled={batchScopeWords.length === 0}
+                                title={batchSelectedFile !== null ? t('metadata.button.copy.batch.fileTitle') : t('metadata.button.copy.batch.title')}
+                            >
+                                <svg viewBox="0 0 16 16" fill="currentColor">
+                                    <path d="M4 2a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V2zm2-1a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1V2a1 1 0 0 0-1-1H6z"/>
+                                    <path d="M2 5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h8a1 1 0 0 0 1-1v-1h-1v1H2V6h1V5H2z"/>
+                                </svg>
+                                {t('metadata.button.copy')}
+                            </button>
+                            <button
+                                class="kw-action-btn"
+                                onclick={pasteBatchKeywords}
+                                title={t('metadata.button.paste.title')}
+                            >
+                                <svg viewBox="0 0 16 16" fill="currentColor">
+                                    <path d="M4 1.5H3a2 2 0 0 0-2 2V14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V3.5a2 2 0 0 0-2-2h-1v1h1a1 1 0 0 1 1 1V14a1 1 0 0 1-1 1H3a1 1 0 0 1-1-1V3.5a1 1 0 0 1 1-1h1v-1z"/>
+                                    <path d="M9.5 1a.5.5 0 0 1 .5.5v1a.5.5 0 0 1-.5.5h-3a.5.5 0 0 1-.5-.5v-1a.5.5 0 0 1 .5-.5h3zm-3-1A1.5 1.5 0 0 0 5 1.5v1A1.5 1.5 0 0 0 6.5 4h3A1.5 1.5 0 0 0 11 2.5v-1A1.5 1.5 0 0 0 9.5 0h-3z"/>
+                                </svg>
+                                {t('metadata.button.paste')}
+                            </button>
+                            <button
+                                class="kw-action-btn kw-action-btn--danger"
+                                onclick={() => { showClearConfirm = true; }}
+                                disabled={batchTags.length === 0}
+                                title={t('metadata.button.clear.title')}
+                            >
+                                <svg viewBox="0 0 16 16" fill="currentColor">
+                                    <path d="M5.5 5.5A.5.5 0 0 1 6 6v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5zm2.5 0a.5.5 0 0 1 .5.5v6a.5.5 0 0 1-1 0V6a.5.5 0 0 1 .5-.5zm3 .5a.5.5 0 0 0-1 0v6a.5.5 0 0 0 1 0V6z"/>
+                                    <path fill-rule="evenodd" d="M14.5 3a1 1 0 0 1-1 1H13v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V4h-.5a1 1 0 0 1-1-1V2a1 1 0 0 1 1-1H6a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1h3.5a1 1 0 0 1 1 1v1zM4.118 4 4 4.059V13a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1V4.059L11.882 4H4.118zM2.5 3V2h11v1h-11z"/>
+                                </svg>
+                                {t('metadata.button.clear')}
+                            </button>
+                            <span class="kw-count">{batchSelectedFile !== null ? batchScopeWords.length : batchTags.length}</span>
+                        </div>
+                    {/snippet}
+                </BatchKeywords>
             </section>
         {:else}
             <!-- ── Required fields (single mode) ── -->
@@ -1937,7 +1856,7 @@
                                 <button
                                     class="preset-btn"
                                     class:active={isBatch
-                                        ? batchKeywordStates.some(s => s.word === tag && s.state === 'all')
+                                        ? batchScopeWords.includes(tag)
                                         : keywords.includes(tag)}
                                     onclick={() => handleAddKeyword(tag)}
                                 >{tag}</button>
@@ -2355,39 +2274,5 @@
         cursor: pointer;
 
         input[type="checkbox"] { accent-color: $accent; cursor: pointer; }
-    }
-
-    // ── Batch 'some' chip ──
-    .chip--some {
-        border: 1px dashed $text-muted !important;
-        background: $bg-surface !important;
-        color: $text-muted !important;
-        // chip-promote takes over the left padding hit area
-        padding-left: 0 !important;
-    }
-
-    .chip-promote {
-        @include btn-reset;
-        // Extend hit area to chip left/top/bottom edges
-        align-self: stretch;
-        display: flex;
-        align-items: center;
-        margin: -3px 0 -3px 0;
-        padding: 0 4px 0 8px;
-        flex-shrink: 0;
-        cursor: pointer;
-
-        // Visual circle via pseudo-element
-        &::before {
-            content: '';
-            display: block;
-            width: 10px;
-            height: 10px;
-            border-radius: 50%;
-            background: $accent;
-            flex-shrink: 0;
-        }
-
-        &:hover::before { opacity: 0.75; }
     }
 </style>

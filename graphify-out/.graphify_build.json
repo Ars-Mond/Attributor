@@ -1,0 +1,1 @@
+{"excludes": ["src-tauri/icons/", "test_images/", "/banner.png", "static/logo.png", "src-tauri/resources/keywords.txt"], "gitignore": true}

@@ -4,7 +4,7 @@
 
 [![Русский](https://img.shields.io/badge/README-Русский-blue)](README.ru.md)
 
-![Version](https://img.shields.io/badge/version-1.5.0-blue)
+![Version](https://img.shields.io/badge/version-1.6.0-blue)
 ![License](https://img.shields.io/badge/license-AGPL--3.0-green)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey)
 ![Built with Tauri](https://img.shields.io/badge/built%20with-Tauri%202-orange)
@@ -24,7 +24,7 @@ Desktop application for editing photo metadata (EXIF/XMP) before submitting to s
 - **MCP server for AI assistants** — while Attributor is open, Claude Desktop, Claude Code and ChatGPT / Codex can open folders, read and change metadata (single photos or batches), save it, run AI attribution and adjust settings; one-click client setup in **Settings → MCP**, loopback-only with an access token, AI settings only with your permission
 - **CSV export** — export the stored metadata to CSV spreadsheets, one file per photo-stock, into a chosen folder; configurable per-stock presets (columns, value types, per-preset delimiter) with ready-made presets for Shutterstock, iStock, Adobe Stock, and Envato
 - **Multilingual UI** — English and Russian, switchable in settings and auto-detected from the OS on first run
-- **Batch mode** — select multiple files and edit shared metadata at once; keywords show which files contain them, with per-keyword promote/remove controls
+- **Batch mode** — select multiple files and edit shared metadata at once; a thumbnail strip and per-keyword counters show which files have each keyword, and keywords can be added to or removed from single files
 - **Keyword autocomplete** — fuzzy search over 1 000+ stock photography terms with drag-and-drop reordering, clipboard copy/paste, and comma-separated bulk input
 - **Auto-save** — optional 1-second debounce auto-save for single-file editing
 - **File watcher** — detects external changes (renames, deletions) and refreshes the file tree automatically

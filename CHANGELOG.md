@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.6.0] - 2026-12-15
+
+### Added
+- **Thumbnail strip in batch mode** — every file of the batch is shown as a thumbnail above the keywords. Hovering a keyword highlights the files that have it, and hovering a thumbnail dims the keywords that file lacks.
+- **Per-file keywords in batch mode** — click a keyword to add it to single files or take it off them on the strip, or click a thumbnail to edit that file alone: its own keywords, the ones other files have (added with one click), and everything typed, pasted or picked goes to that file only. A keyword can also be dragged onto a thumbnail, and clicking a thumbnail shows the file in the View panel.
+- **Removed** row in batch mode: keywords removed from every file stay there until the batch is saved and can be restored with the files they had. A line under the keywords sums up the unsaved keyword changes.
+
+### Changed
+- A batch keyword that only some files have shows a counter (for example `3/6`) and a fill of the same share instead of the grey dashed chip with a dot; **Add to all files** in the keyword's status line replaces the dot.
+- **Clear** in batch mode moves every keyword to the **Removed** row instead of dropping them at once.
+
+### Fixed
+- The keyword order set by dragging in batch mode is now written to the files: dragged and added keywords take the place the batch order gives them, the other keywords keep each file's own order, and a file whose keywords were not touched is written back unchanged. Before, dragging in batch mode changed nothing in the files.
+
 ## [1.5.0] - 2026-11-01
 
 ### Added
