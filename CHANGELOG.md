@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [1.6.0] - 2026-12-15
 
 ### Added
 - **Thumbnail strip in batch mode** — every file of the batch is shown as a thumbnail above the keywords. Hovering a keyword highlights the files that have it, and hovering a thumbnail dims the keywords that file lacks.
