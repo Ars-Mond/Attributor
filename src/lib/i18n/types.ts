@@ -174,7 +174,25 @@ export interface Messages {
     'metadata.button.cancel.batch': string;
     'metadata.button.cancel.batch.progress': string;
     'metadata.chip.removeKeyword': string;
-    'metadata.chip.promoteToAll': string;
+    'metadata.batch.kw.files': string;
+    'metadata.batch.kw.hint': string;
+    'metadata.batch.kw.wordStatus': string;
+    'metadata.batch.kw.addToAll': string;
+    'metadata.batch.kw.done': string;
+    'metadata.batch.kw.fileStatus': string;
+    'metadata.batch.kw.allFiles': string;
+    'metadata.batch.kw.removeFromAll': string;
+    'metadata.batch.kw.removeFromFile': string;
+    'metadata.batch.kw.addToFile': string;
+    'metadata.batch.kw.removed': string;
+    'metadata.batch.kw.restore': string;
+    'metadata.batch.kw.summary': string;
+    'metadata.batch.kw.summary.added': string;
+    'metadata.batch.kw.summary.removed': string;
+    'metadata.batch.kw.summary.changed': string;
+    'metadata.batch.kw.summary.order': string;
+    'metadata.field.keywords.batch.filePlaceholder': string;
+    'metadata.button.copy.batch.fileTitle': string;
 
     // Shortcuts page + registry action labels
     'shortcuts.action.openFolder': string;

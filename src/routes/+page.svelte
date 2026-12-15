@@ -221,7 +221,7 @@
         }
     }
 
-    /** Called when Alt+click on a photo in batch mode — preview only. */
+    /** Shows a batch file in the viewer without changing the selection: Alt+click in the file list, or a thumbnail in the batch keyword field. */
     function handleAltSelect(path: string) {
         showInViewer(path);
     }
@@ -499,7 +499,7 @@
     >
         {#snippet renderWindow(windowId)}
             {#if windowId === 'control'}
-                <MetadataPanel bind:this={metaPanel} bind:isDirty onPathChange={handlePathChange} {batchPaths} />
+                <MetadataPanel bind:this={metaPanel} bind:isDirty onPathChange={handlePathChange} onPreview={handleAltSelect} {batchPaths} />
             {:else if windowId === 'view'}
                 <ImageViewerPanel {imageSrc} loading={viewerLoading} {goneMessage} onDismissGone={() => { goneMessage = null; }} />
             {:else if windowId === 'hierarchy'}
