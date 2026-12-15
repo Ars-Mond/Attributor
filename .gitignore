@@ -38,3 +38,9 @@ npm-debug.log*
 pnpm-debug.log*
 TODO.md
 test_images/_thumbnail
+
+# graphify machine-local state (the graph outputs are tracked)
+graphify-out/cache/
+graphify-out/cost.json
+graphify-out/.graphify_python
+graphify-out/.graphify_root
