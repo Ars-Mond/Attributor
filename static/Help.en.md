@@ -129,21 +129,38 @@ Select **two or more files** in the Hierarchy panel (using `Shift`+click or `Ctr
 
 - **Title / Description / Categories** — each field has a checkbox. Check it to apply the value to all selected files on save.
 - If the files already have different values for a field, the placeholder shows **(mixed values)** and the checkbox is unchecked by default.
-- **Keywords** — the merged union of all files' keywords is shown:
-  - **Solid chip** — keyword present in **all** selected files.
-  - **Dashed grey chip** — keyword present in **some** files only. A filled circle ● appears before it — click the circle to promote the keyword to all files.
-- Click **×** on any chip to remove that keyword from all files on save.
-- Drag chips to reorder them.
-- **Copy** — copies only the common (solid) keywords.
-- **Paste** — adds keywords to all selected files.
+- **Keywords** — the merged union of all files' keywords is shown, in one batch order.
+
+### Batch Keywords
+
+Above the keyword input, a **strip of thumbnails** shows every file of the batch (hover one to see its name). Under it, a status line tells you what you are editing.
+
+- **Solid chip** — the keyword is in **all** files.
+- **Dashed chip with a counter** — the keyword is in **some** files: the counter shows how many (for example `3/6`) and the fill shows the same share. Hover the chip to see the names of these files.
+- Hover a chip to highlight the thumbnails of the files that have it; hover a thumbnail to dim the keywords that file lacks.
+- Click **×** on a chip to remove the keyword from all files.
+- **Copy** copies only the common (solid) keywords.
+- Typing a keyword, pasting, picking a suggestion or a stock preset adds it to **all** files; a keyword that some files have becomes common.
+
+**Keyword mode.** Click a chip to select it. The thumbnails of the files that have the keyword are outlined, the others are faded. Click a thumbnail to add the keyword to that file or take it off. The status line shows how many files have it, with **Add to all files** and **Done**. Click the chip again, **Done**, or press `Esc` to leave.
+
+**File mode.** Click a thumbnail to edit that file alone; the View panel shows it as well. Its keywords are solid chips (**×** removes the keyword from this file only); keywords other files have appear as dashed **+** chips — click one to add it to this file. Anything you type, paste or pick is added to this file only. **Copy** copies this file's keywords, and the counter shows how many it has. Click the thumbnail again, **All files**, or press `Esc` to return to all files.
+
+**Dragging.** Drag a chip within the list to change the batch order; drag it onto a thumbnail to add the keyword to that file.
+
+**Removed keywords** move to the **Removed** row under the chips. Click the arrow next to one to restore it with the files it had; typing it again adds it like a new keyword. **Clear** moves every keyword there.
+
+A line under the chips sums up unsaved keyword changes: new, removed and changed keywords, and **order** when you dragged a keyword.
 
 ### Previewing in Batch Mode
 
-The View panel shows the **last selected file**. To preview a specific file from your selection without changing it, hold **Alt** and click the file in the Hierarchy panel.
+The View panel shows the **last selected file**. To preview a specific file from your selection without changing it, hold **Alt** and click the file in the Hierarchy panel, or click its thumbnail in the Keywords field (this also switches to file mode).
 
 ### Saving Batch Changes
 
 Click **Save N Files** to apply all changes. Each file is updated individually: only checked fields are overwritten; unchecked fields retain their original values.
+
+Keywords are written per file. A file keeps its own keyword order; only keywords you dragged or added to it take the place the batch order gives them. A file whose keywords you did not touch is written back exactly as it was, and keywords that an AI assistant changed in a file while the batch was open are kept unless you edited that keyword for that file.
 
 ---
 
