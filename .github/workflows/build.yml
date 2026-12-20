@@ -89,3 +89,27 @@ jobs:
           uploadPlainBinary: true
           assetNamePattern: 'Attributor-[version]-[platform]-[arch][setup][ext]'
           args: ${{ matrix.args }}
+
+  # Replaces the placeholder release body with a downloads table of the files the build jobs uploaded.
+  # Runs even when some builds failed, so the table lists exactly what the release holds; re-running the failed builds runs this job again.
+  release-notes:
+    needs: build
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/scripts
+
+      - name: Write the downloads table into the release notes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release view "$TAG" --json isPrerelease,assets | node .github/scripts/release-notes.mjs > release-notes.md
+          gh release edit "$TAG" --notes-file release-notes.md
