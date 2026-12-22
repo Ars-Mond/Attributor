@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.6.1] - 2026-12-22
+
+### Added
+- **Linux ARM64 builds** — releases now include DEB, RPM and AppImage packages and a plain binary for 64-bit ARM Linux (for example Raspberry Pi 4 and 5), next to the x86-64 ones.
+
+### Changed
+- The notes of a GitHub release list its downloads in a table by platform and architecture, with a hint on which file to pick.
+
 ## [1.6.0] - 2026-12-15
 
 ### Added
